@@ -2,16 +2,22 @@ const express = require("express");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 require("dotenv").config();
 const cors = require("cors");
+const stripe = require("stripe")(process.env.STRIPE_SECRET);
 const app = express();
 app.use(express.json());
 
 app.use(cors());
 
+
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.ro7vec0.mongodb.net/?appName=Cluster0`;
 const port = process.env.port || 3000;
 const admin = require("firebase-admin");
 
-const serviceAccount = require("./loanify-8951e-firebase-adminsdk.json");
+
+// const serviceAccount = require("./firebase-admin-key.json");
+
+const decoded = Buffer.from(process.env.FB_SERVICE_KEY, 'base64').toString('utf8')
+const serviceAccount = JSON.parse(decoded);
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
@@ -282,39 +288,121 @@ async function run() {
       }
     });
     // payment
-    app.post("/loan-fee-checkout-session", async (req, res) => {
-      const paymentInfo = req.body;
+    //  application fee as paid
+    app.patch("/loan-application/fee-paid", async (req, res) => {
+      try {
+        const { loanId, transactionId, email } = req.body;
 
-    
-      const amount = 10 * 100;
-
-      const session = await stripe.checkout.sessions.create({
-        line_items: [
+        await loanapply.updateOne(
+          { _id: new ObjectId(loanId) },
           {
-            price_data: {
-              currency: "usd",
-              unit_amount: amount,
-              product_data: {
-                name: `Loan Application Fee - ${paymentInfo.loanTitle}`,
-              },
+            $set: {
+              applicationFeeStatus: "Paid",
+              transactionId,
+              paidAt: new Date(),
             },
-            quantity: 1,
-          },
-        ],
-        mode: "payment",
-        metadata: {
-          loanId: paymentInfo.loanId,
-        },
-        customer_email: paymentInfo.userEmail,
-        success_url: `${process.env.SITE_DOMAIN}/dashboard/payment-success?loanId=${paymentInfo.loanId}`,
-        cancel_url: `${process.env.SITE_DOMAIN}/dashboard/payment-cancelled`,
-      });
+          }
+        );
 
-      res.send({ url: session.url });
+        res.send({ success: true });
+      } catch (err) {
+        console.error(err);
+        res.status(500).send({ success: false });
+      }
     });
 
-    // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
+    app.post("/loan-fee-checkout-session", async (req, res) => {
+  try {
+    const { loanId, loanTitle, userEmail } = req.body;
+
+    if (!loanId || !loanTitle || !userEmail) {
+      return res.status(400).send({ message: "Missing required fields" });
+    }
+
+    const amount = 10 * 100; 
+
+    const session = await stripe.checkout.sessions.create({
+      payment_method_types: ["card"],
+      line_items: [
+        {
+          price_data: {
+            currency: "usd",
+            unit_amount: amount,
+            product_data: {
+              name: `Loan Application Fee - ${loanTitle}`,
+            },
+          },
+          quantity: 1,
+        },
+      ],
+      mode: "payment",
+      metadata: {
+        loanId,
+        userEmail,
+      },
+      customer_email: userEmail,
+      success_url: `${process.env.STRIPE_DOMAIN}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}
+
+}`,
+      cancel_url: `${process.env.STRIPE_DOMAIN}/dashboard/my-loans`,
+    });
+
+    res.send({ url: session.url });
+  } catch (error) {
+    console.error("Failed to create Stripe session:", error);
+    res.status(500).send({ message: "Failed to create Stripe session" });
+  }
+});
+
+    app.get("/stripe-session/:sessionId", async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+    if (!session || !session.payment_intent) {
+      return res.status(400).send({ message: "Invalid session" });
+    }
+
+    res.send({
+      loanId: session.metadata.loanId
+    });
+  } catch (error) {
+    console.error("Failed to retrieve Stripe session:", error);
+    res.status(500).send({ message: "Failed to retrieve session" });
+  }
+});
+
+app.patch("/loan-application/fee-paid", async (req, res) => {
+  try {
+    const { loanId } = req.body;
+
+    if (!loanId ) {
+      return res.status(400).send({ message: "Missing required fields" });
+    }
+
+    const result = await loanapply.updateOne(
+      { _id: new ObjectId(loanId) },
+      {
+        $set: {
+          applicationFeeStatus: "Paid",
+          paidAt: new Date(),
+        },
+      }
+    );
+
+    if (result.modifiedCount === 0) {
+      return res.status(404).send({ message: "Loan not found" });
+    }
+
+    res.send({ success: true });
+  } catch (error) {
+    console.error("Failed to update loan fee status:", error);
+    res.status(500).send({ success: false });
+  }
+});
+
+
+    // await client.db("admin").command({ ping: 1 });
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
     );

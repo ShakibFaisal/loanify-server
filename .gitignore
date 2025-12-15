@@ -1,3 +1,4 @@
 node_modules
 .env
 loanify-8951e-firebase-adminsdk.json
+.vercel
